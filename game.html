@@ -1,1 +1,291 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Bikini Run 3D</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#090b19;font-family:Arial,sans-serif}
+#game{position:fixed;inset:0}
+canvas{display:block}
+#loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#11152c;color:white;z-index:5;text-align:center;padding:25px}
+#hud{position:absolute;top:15px;left:12px;right:12px;display:flex;justify-content:space-between;pointer-events:none;color:white;z-index:3;font-weight:bold;text-shadow:0 2px 5px #000}
+#hud span{background:#10172dbb;border:1px solid #ffffff44;border-radius:10px;padding:10px}
+#controls{position:absolute;bottom:20px;left:0;right:0;display:flex;justify-content:center;gap:12px;z-index:4}
+#controls button{background:#762cffdd;border:1px solid #ffffff77;color:white;padding:15px 19px;border-radius:13px;font-weight:bold;font-size:15px;touch-action:none}
+#message{position:absolute;bottom:90px;left:0;right:0;text-align:center;color:white;z-index:3;text-shadow:0 2px 5px black;font-size:13px}
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div id="loading">Loading Bikini Run 3D...<br>Please wait.</div>
+<div id="hud">
+<span>⭐ <b id="score">0</b></span>
+<span>💎 <b id="gems">0</b></span>
+<span>❤️ <b id="lives">3</b></span>
+</div>
+<div id="message">Swipe left/right to change lanes • Swipe up to jump • Swipe down to slide</div>
+<div id="controls">
+<button onclick="move(-1)">◀</button>
+<button onclick="jump()">JUMP</button>
+<button onclick="slide()">SLIDE</button>
+<button onclick="move(1)">▶</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+(function(){
+const root=document.getElementById("game");
+const loading=document.getElementById("loading");
+const scoreEl=document.getElementById("score");
+const gemsEl=document.getElementById("gems");
+const livesEl=document.getElementById("lives");
+const urls={
+run:"https://raw.githubusercontent.com/tigerinjungle46-hub/bikini-run-assets/main/Running.glb",
+jump:"https://raw.githubusercontent.com/tigerinjungle46-hub/bikini-run-assets/main/Running%20Forward%20Flip.glb",
+slide:"https://raw.githubusercontent.com/tigerinjungle46-hub/bikini-run-assets/main/Running%20Slide.glb"
+};
+let scene,camera,renderer,clock,mixer,character,actions={},active=null;
+let lane=0,score=0,gems=0,lives=3,speed=.18,obstacles=[],collectibles=[];
+let jumping=false,sliding=false,jumpTime=0,slideTime=0,gameReady=false,gameOver=false;
+let roadSegments=[];
+const loader=new THREE.GLTFLoader();
+
+function status(text){loading.innerHTML=text;}
+
+function init(){
+scene=new THREE.Scene();
+scene.background=new THREE.Color(0x83d8ef);
+scene.fog=new THREE.Fog(0x83d8ef,25,100);
+camera=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.1,150);
+camera.position.set(0,4.1,8.5);
+camera.lookAt(0,1,-5);
+renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled=true;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+root.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x50705b,2));
+let sun=new THREE.DirectionalLight(0xffffff,2.5);
+sun.position.set(-5,10,7);sun.castShadow=true;scene.add(sun);
+
+let sea=new THREE.Mesh(new THREE.PlaneGeometry(150,150),new THREE.MeshStandardMaterial({color:0x24b6c5,roughness:.7}));
+sea.rotation.x=-Math.PI/2;sea.position.set(0,-.16,-25);scene.add(sea);
+
+let road=new THREE.Mesh(new THREE.PlaneGeometry(9,150),new THREE.MeshStandardMaterial({color:0xe5c6a0}));
+road.rotation.x=-Math.PI/2;road.position.set(0,0,-25);scene.add(road);
+for(let x of [-1.5,1.5]){
+let line=new THREE.Mesh(new THREE.BoxGeometry(.045,.025,150),new THREE.MeshStandardMaterial({color:0xffffff}));
+line.position.set(x,.02,-25);scene.add(line);
+}
+for(let z=-70;z<10;z+=9){
+let stripe=new THREE.Mesh(new THREE.BoxGeometry(.12,.03,3),new THREE.MeshStandardMaterial({color:0xffffff}));
+stripe.position.set(0,.03,z);scene.add(stripe);roadSegments.push(stripe);
+}
+for(let side of [-1,1]){
+for(let z=-65;z<8;z+=10){
+let trunk=new THREE.Mesh(new THREE.CylinderGeometry(.15,.23,2.2,7),new THREE.MeshStandardMaterial({color:0x89542c}));
+trunk.position.set(side*6,1.1,z);scene.add(trunk);
+let leaves=new THREE.Mesh(new THREE.SphereGeometry(1.25,8,7),new THREE.MeshStandardMaterial({color:0x168c52}));
+leaves.scale.set(.85,1.2,.85);leaves.position.set(side*6,2.6,z);scene.add(leaves);
+}
+}
+window.addEventListener("resize",resize);
+clock=new THREE.Clock();
+}
+
+function resize(){
+if(!renderer)return;
+camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+}
+
+function load(url){
+return new Promise((resolve,reject)=>{
+loader.load(url,resolve,undefined,reject);
+});
+}
+
+async function loadCharacter(){
+try{
+status("Loading your 3D runner...");
+let run=await load(urls.run);
+character=run.scene;
+let box=new THREE.Box3().setFromObject(character);
+let size=box.getSize(new THREE.Vector3());
+let center=box.getCenter(new THREE.Vector3());
+if(!size.y)throw Error("Invalid character model");
+let scale=2.2/size.y;
+character.scale.setScalar(scale);
+character.position.set(-center.x*scale,-box.min.y*scale,0);
+character.traverse(o=>{if(o.isMesh){o.castShadow=true;o.frustumCulled=false;}});
+character.position.z=1;
+scene.add(character);
+mixer=new THREE.AnimationMixer(character);
+if(run.animations[0]){
+actions.run=mixer.clipAction(run.animations[0]);
+actions.run.play();active=actions.run;
+}
+status("Loading jump and slide animations...");
+let results=await Promise.allSettled([load(urls.jump),load(urls.slide)]);
+["jump","slide"].forEach((name,i)=>{
+if(results[i].status==="fulfilled"){
+let clips=results[i].value.animations;
+if(clips.length){
+actions[name]=mixer.clipAction(clips[0]);
+}
+}
+});
+if(!actions.jump||!actions.slide){
+console.warn("One or more animations did not load");
+}
+gameReady=true;
+loading.style.display="none";
+spawnObjects();
+animate();
+}catch(e){
+console.error(e);
+status("Could not load game assets.<br>"+e.message+"<br>Refresh and try again.");
+}
+}
+
+function play(name){
+if(!mixer||!actions[name])return false;
+if(active&&active!==actions[name])active.fadeOut(.12);
+let a=actions[name];
+a.reset();a.enabled=true;a.setEffectiveWeight(1);
+a.setEffectiveTimeScale(1);
+a.setLoop(name==="run"?THREE.LoopRepeat:THREE.LoopOnce,name==="run"?Infinity:1);
+a.clampWhenFinished=name!=="run";
+a.fadeIn(.12).play();active=a;
+return true;
+}
+
+function move(dir){
+if(!gameReady||gameOver)return;
+lane=Math.max(-1,Math.min(1,lane+dir));
+}
+function jump(){
+if(!gameReady||gameOver||jumping||sliding)return;
+jumping=true;jumpTime=0;
+if(!play("jump")){character.position.y=.7;}
+}
+function slide(){
+if(!gameReady||gameOver||sliding||jumping)return;
+sliding=true;slideTime=0;
+play("slide");
+}
+window.move=move;window.jump=jump;window.slide=slide;
+
+let touchX=0,touchY=0;
+root.addEventListener("touchstart",e=>{
+touchX=e.changedTouches[0].clientX;
+touchY=e.changedTouches[0].clientY;
+},{passive:true});
+root.addEventListener("touchend",e=>{
+let dx=e.changedTouches[0].clientX-touchX;
+let dy=e.changedTouches[0].clientY-touchY;
+if(Math.max(Math.abs(dx),Math.abs(dy))<25)return;
+if(Math.abs(dx)>Math.abs(dy))move(dx>0?1:-1);
+else if(dy<0)jump();else slide();
+},{passive:true});
+window.addEventListener("keydown",e=>{
+if(e.key==="ArrowLeft"||e.key==="a")move(-1);
+if(e.key==="ArrowRight"||e.key==="d")move(1);
+if(e.key==="ArrowUp"||e.key===" ")jump();
+if(e.key==="ArrowDown"||e.key==="s")slide();
+});
+
+function makeObstacle(z){
+let laneIndex=Math.floor(Math.random()*3)-1;
+let obstacle=new THREE.Mesh(
+new THREE.BoxGeometry(1.1,1.2,.8),
+new THREE.MeshStandardMaterial({color:0xff704b,roughness:.65})
+);
+obstacle.position.set(laneIndex*3,.6,z);
+scene.add(obstacle);obstacles.push({mesh:obstacle,lane:laneIndex,hit:false});
+}
+function makeGem(z){
+let laneIndex=Math.floor(Math.random()*3)-1;
+let gem=new THREE.Mesh(
+new THREE.OctahedronGeometry(.35),
+new THREE.MeshStandardMaterial({color:0xffd43b,metalness:.5,roughness:.25,emissive:0x754500})
+);
+gem.position.set(laneIndex*3,1.25,z);
+scene.add(gem);collectibles.push({mesh:gem,lane:laneIndex});
+}
+function spawnObjects(){
+for(let i=0;i<9;i++){
+makeObstacle(-20-i*12);
+makeGem(-26-i*12);
+}
+}
+function endGame(){
+gameOver=true;
+loading.style.display="flex";
+loading.innerHTML="<div><h2>GAME OVER</h2><p>Score: "+score+"</p><button onclick='location.reload()'>PLAY AGAIN</button></div>";
+}
+function updateObjects(dt){
+obstacles.forEach(o=>{
+o.mesh.position.z+=speed*dt*60;
+if(!o.hit&&Math.abs(o.mesh.position.z-character.position.z)<.9&&o.lane===lane){
+if(!(jumping||sliding)){
+o.hit=true;lives--;livesEl.textContent=lives;
+if(lives<=0)endGame();
+}
+}
+});
+collectibles.forEach((g,i)=>{
+g.mesh.rotation.y+=dt*3;
+g.mesh.position.z+=speed*dt*60;
+if(Math.abs(g.mesh.position.z-character.position.z)<.9&&g.lane===lane){
+scene.remove(g.mesh);collectibles.splice(i,1);
+gems++;gemsEl.textContent=gems;
+}
+});
+obstacles=obstacles.filter(o=>{
+if(o.mesh.position.z>12){
+scene.remove(o.mesh);makeObstacle(-85-Math.random()*15);return false;
+}return true;
+});
+collectibles=collectibles.filter(g=>{
+if(g.mesh.position.z>12){
+scene.remove(g.mesh);makeGem(-90-Math.random()*15);return false;
+}return true;
+});
+}
+function animate(){
+requestAnimationFrame(animate);
+let dt=Math.min(clock.getDelta(),.05);
+if(mixer)mixer.update(dt);
+if(!gameOver){
+score+=dt*10;scoreEl.textContent=Math.floor(score);
+speed=Math.min(.18+score/10000,.38);
+if(character){
+character.position.x+=(lane*3-character.position.x)*Math.min(1,dt*10);
+if(jumping){
+jumpTime+=dt;
+character.position.y=.65+Math.sin(Math.min(1,jumpTime/.8)*Math.PI)*.8;
+if(jumpTime>.8){
+jumping=false;character.position.y=.65;play("run");
+}
+}
+if(sliding){
+slideTime+=dt;
+if(slideTime>0.8){sliding=false;play("run");}
+}
+updateObjects(dt);
+}
+}
+renderer.render(scene,camera);
+}
+try{init();loadCharacter();}catch(e){status("Engine error: "+e.message);}
+})();
+</script>
+</body>
+</html>
+
